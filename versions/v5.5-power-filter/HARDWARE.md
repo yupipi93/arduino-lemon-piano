@@ -152,6 +152,15 @@ is the same component on the board. Ground truth: [`pcb/docs/NETLIST.md`](../../
 > §2h). A value change is a hardware change, so the swap belongs in a **V5.6**
 > that does not exist yet. This table still describes v0.7.1 as made.
 
+> **Two senses on every key (2026-12-09).** `readKey()` reads the DC divider
+> (1 MΩ up, the body down) AND the key's capacitance, by charge sharing with the
+> ADC's empty sample-and-hold cap (internal 0 V channel, then the key). The
+> divider needs an earth path (mains charger, floor, clip). Capacitance does
+> not need one, so this is what plays on a battery outdoors with no clip. Both
+> use the same pins and the same 1 MΩ, with no extra part. **The pull-ups must
+> stay high-impedance:** at 220 Ω the node refills before the sample is held,
+> and the capacitive sense goes blind. CHANGELOG 2026-12-09.
+
 > **A7 IS ON THE SAME ADC MULTIPLEXER AS THE SEVEN KEYS.** SENS − is not a
 > digital button: it is ADC channel 7, read with `analogRead(A7) < 512`, and it
 > sits at 0 V while held. Whatever key channel is converted next inherits that

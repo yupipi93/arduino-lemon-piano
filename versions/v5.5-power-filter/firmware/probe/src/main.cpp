@@ -67,6 +67,40 @@ int readKey(uint8_t i) {
   return analogRead(i);
 }
 
+// ── Capacitive reading (2026-12-09), the same method as the game's capRaw() ──
+// Empty the ADC's sample-and-hold on the internal 0 V channel, then share it
+// with the key node (held at 5 V by its 1 MOhm pull-up). More capacitance on
+// the lemon = a HIGHER reading. Needs no earth: this is the sense that must
+// move on a battery, outdoors, with no clip. The game firmware must stay in
+// step with these numbers (src/main.cpp, CAP_SAMPLES / CAP_RECOVER_US).
+int capBase[KEY_COUNT];
+int capNoise[KEY_COUNT];
+int capMaxRise[KEY_COUNT];
+
+static uint16_t adcConvertNow() {
+  ADCSRA |= _BV(ADSC);
+  while (ADCSRA & _BV(ADSC)) {}
+  return ADC;
+}
+int capRaw(uint8_t i) {
+  const uint8_t savedA = ADCSRA;
+  ADCSRA = (savedA & ~0x07) | 0x05;              // 500 kHz
+  uint16_t sum = 0;
+  for (uint8_t n = 0; n < 4; n++) {
+    ADMUX = _BV(REFS0) | 0x0F;  adcConvertNow();  // S/H to 0 V
+    const uint8_t sreg = SREG;                   // mux write + ADSC atomic,
+    cli();                                       // as in the game (an ISR in
+    ADMUX = _BV(REFS0) | (i & 0x07);             // between = a fake rise)
+    ADCSRA |= _BV(ADSC);
+    SREG = sreg;
+    while (ADCSRA & _BV(ADSC)) {}
+    sum += ADC;
+    delayMicroseconds(50);
+  }
+  ADCSRA = savedA;
+  return (int) (sum / 4);
+}
+
 void measureBaselines() {
   Serial.println(F("Calibrating - HANDS OFF THE FRUIT..."));
   for (uint8_t i = 0; i < KEY_COUNT; i++) {
@@ -81,6 +115,18 @@ void measureBaselines() {
     }
     baseline[i] = (int) (sum / CAL_SAMPLES);
     noise[i]    = hi - lo;
+    long csum = 0;
+    int clo = 1023, chi = 0;
+    for (uint8_t n = 0; n < CAL_SAMPLES; n++) {
+      int c = capRaw(i);
+      csum += c;
+      if (c < clo) clo = c;
+      if (c > chi) chi = c;
+      delay(2);
+    }
+    capBase[i] = (int) (csum / CAL_SAMPLES);
+    capNoise[i] = chi - clo;
+    capMaxRise[i] = 0;
     minSeen[i]  = 1023;
     maxSeen[i]  = 0;
   }
@@ -90,7 +136,9 @@ void measureBaselines() {
     if (noise[i] > worstNoise) worstNoise = noise[i];
     Serial.print(F("  key ")); Serial.print(i + 1);
     Serial.print(F("  baseline=")); Serial.print(baseline[i]);
-    Serial.print(F("  noise="));    Serial.println(noise[i]);
+    Serial.print(F("  noise="));    Serial.print(noise[i]);
+    Serial.print(F("  cap="));      Serial.print(capBase[i]);
+    Serial.print(F("  capnoise=")); Serial.println(capNoise[i]);
   }
 
   int gameMargin = worstNoise * 2;
@@ -157,6 +205,18 @@ void report() {
     Serial.print(')');
   }
 
+  // The capacitive sense: rise above its own baseline, '#' once it clears
+  // 4 x its idle noise (the game's floor, test 27).
+  Serial.print(F("   cap:"));
+  for (uint8_t i = 0; i < KEY_COUNT; i++) {
+    int rise = capRaw(i) - capBase[i];
+    if (rise > capMaxRise[i]) capMaxRise[i] = rise;
+    int floor4 = 4 * (capNoise[i] < 3 ? 3 : capNoise[i]);
+    Serial.print(' ');
+    Serial.print(rise >= floor4 ? '#' : ' ');
+    Serial.print(rise);
+  }
+
   // Question 2. Both should read "up" with nothing pressed.
   bool upPressed   = digitalRead(SENS_UP) == LOW;
   int  downRaw     = analogRead(SENS_DOWN);
@@ -208,7 +268,12 @@ void loop() {
       if (u > worstUp) worstUp = u;
       Serial.print(' '); Serial.print(u);
     }
-    Serial.println();
+    Serial.print(F("   CAP UP:"));
+    for (uint8_t i = 0; i < KEY_COUNT; i++) {
+      Serial.print(' '); Serial.print(capMaxRise[i]);
+      Serial.print('/'); Serial.print(capNoise[i]);
+    }
+    Serial.println(F("  (best rise / idle noise; the game needs >= 4x)"));
 
     Serial.print(F("   verdict: "));
     if (worstDown <= 2 && worstUp <= 2) {

@@ -102,6 +102,86 @@ Append-only log of significant changes. Newest first.
 
 ---
 
+## 2026-12-09 — a second sense: capacitance, so the piano plays on a battery outdoors
+
+V5.5 firmware and its probe. No hardware change: same board, same 1 MΩ
+pull-ups.
+
+**The report.** Sergio plays with no ground clip, finger on the lemon. On the
+mains charger it works. On the battery it works in some rooms and never
+outdoors.
+
+**The cause.** `readKey()` measured a DC voltage divider: 1 MΩ up, the
+player's body down. A divider needs the body to have a way back to the
+circuit's GND, and with no clip that way is earth. A mains charger ties the
+circuit to the house wiring (SMPS Y-capacitor), and the floor ties the player
+to it. That is the earth path `pcb/docs/REVIEW-v0.7.1-silent-keys.md` §2b
+already named. On a battery the circuit floats. Indoors the walls put 50 Hz
+hum on the player, which shakes the 1 MΩ node and sometimes crosses the
+threshold. Outdoors there is neither hum nor earth, and nothing moves.
+
+**The fix.** `readKey()` now also reads each key's CAPACITANCE, using the ADC
+alone (CVD / charge sharing):
+
+1. convert the internal 0 V channel (`ADMUX` MUX = 1111): the S/H cap is empty;
+2. switch the mux to the key, held at 5 V by its pull-up, and convert at once.
+   The key's charge is shared with the empty cap, so more capacitance (lemon +
+   finger + body) reads higher.
+
+500 kHz ADC clock, 4 samples 50 µs apart. The mux write and ADSC are atomic
+under `cli()`. It works on A6, which has no digital buffer, so a charge-time
+method could not. The rise above the key's own capacitive baseline is scaled by
+its measured noise (noise p-p → 2 counts) and subtracted from the DC reading.
+So every downstream rule (margin, SENS buttons, smart adjust, chords, baseline
+tracking, stuck-key recovery) is unchanged and keeps its units. Only a RISE
+counts: with a ground clip the share can fall, and a fall is clamped to zero so
+it can never cancel a DC touch. The capacitive baseline follows drift with the
+DC one, kept ×16 so it cannot stick.
+
+The boot log prints `cap=` and `capnoise=` per key. The DEBUG_TOUCH press dump
+prints `dc/caprise`. The probe prints a `cap:` column and a `CAP UP: rise/noise`
+line every 10 s.
+
+**Independent review (maker/checker).** It confirmed the registers (`REFS0 |
+0x0F`, prescaler `0x05`, `ADC` read order; `analogRead` never touches the
+prescaler). It found two real defects, both fixed before anything was flashed:
+
+- **Interrupt race.** An ISR between the mux write and ADSC gives the node ~5 µs
+  more to refill. That is one sample ~50 counts high, a phantom touch about once
+  a second. Fixed: those two writes are atomic.
+- **Baseline deadband.** An integer EMA at /8 truncates and could sit 7 counts
+  high after a downward drift, eating weak touches. Fixed: the baseline is kept
+  ×16.
+
+**Evidence.**
+
+- Host tests: **107 + 191 checks, 0 failed.** New:
+  - 27, battery outdoors: DC flat, capacitance rises. All seven play in free
+    play and the game scores. 10 s idle plays no ghost. A held lemon is one
+    note.
+  - 28, every power situation: charger, ground clip, clip with a light finger,
+    and a charger with 30 counts of capacitive noise.
+  - 29, baseline drift: ±40 counts over 2 minutes.
+- The fake board models the capacitive read: `capBaseline`, `capNoiseSpan`,
+  `capTouchDepth` and `capDriftPerMin`. Defaults leave every older test on its
+  old board.
+- **Mutation controls:**
+  - remove the capacitive term and 4 checks of test 27 fail;
+  - remove the clamp and 2 fail (the light-finger clip case);
+  - put back the integer baseline and test 29 fails.
+- Measured sensitivity floor on the model: a rise of 3× the capacitive noise p-p
+  sits on the auto margin (6 of 7). 4× is clear. Below that, SENS +.
+- `pio run` clean on all five envs (18,694 B flash, 600 B RAM); the probe builds
+  (6,486 B).
+
+**Not verified on hardware.** The host tests prove the combining logic, not the
+physics. On a floating battery device, the finger adds its capacitance in
+series with the circuit's own capacitance to its surroundings. The size of that
+rise outdoors is the one number still unmeasured. The probe's `CAP UP` line
+measures it in one session.
+
+---
+
 ## 2026-09-15 (late, take two) — every theme at three sizes
 
 *"Creo que no me he expresado bien. Hay tres versiones de cada canción. La

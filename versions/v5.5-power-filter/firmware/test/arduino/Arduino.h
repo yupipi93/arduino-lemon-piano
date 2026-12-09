@@ -189,6 +189,37 @@ struct FakeBoard {
   // Called on every pin change; records a frame only when it was a bar LED.
   void noteLedFrame(uint8_t pin);
 
+  // ── the capacitive sense (2026-12-09) ───────────────────────────────────
+  // main.cpp's capRaw() empties the S/H cap on the ADC's 0 V channel and then
+  // shares it with the key node, so the reading RISES with capacitance. The
+  // fake returns capBaseline + noise, plus capTouchDepth while a finger is on
+  // the lemon. Defaults (no noise, no rise) leave every older test on exactly
+  // the board it was written for. The scenarios:
+  //   charger / clip      touchDepth > 0, capTouchDepth >= 0 (or < 0 with a
+  //                       clip: the node sags and the share reads lower)
+  //   battery, outdoors   touchDepth = 0, capTouchDepth > 0  <- the bug
+  int capBaseline = 700;
+  int capNoiseSpan = 0;
+  int capTouchDepth = 0;
+  int capDriftPerMin = 0;
+  uint32_t capSeed = 777;
+  int nextCapNoise() {
+    capSeed = capSeed * 1103515245u + 12345u;
+    return (int) ((capSeed >> 16) % (uint32_t) (capNoiseSpan + 1));
+  }
+  int readCap(int k, int samples, int recoverUs) {
+    // two 500 kHz conversions (26 us each) + the recovery gap, per sample
+    advanceUs((uint64_t) samples * (52 + recoverUs));
+    // capDriftPerMin: the resting level wanders (the lemon dries, the room
+    // warms). Counts per minute of virtual time, either sign.
+    int v = capBaseline + nextCapNoise()
+          + (int) ((double) capDriftPerMin * (double) micros_ / 60e6);
+    if (touched[k] && !contactBroken()) v += capTouchDepth;
+    if (v < 0) v = 0;
+    if (v > 1023) v = 1023;
+    return v;
+  }
+
   int readChannel(int k)      { return convert(settledValue(k), adcSettle); }
   int readButtonChannel()     { return convert(minusDown ? 0 : 1023, 1.0); }
 };
@@ -220,6 +251,9 @@ inline int analogRead(uint8_t pin) {
   if (pin == A7) return board.readButtonChannel();
   board.advanceUs(FakeBoard::ADC_TIME_US);
   return 0;
+}
+inline int fakeCapRead(uint8_t k, int samples, int recoverUs) {
+  return board.readCap(k, samples, recoverUs);
 }
 inline void tone(uint8_t, unsigned int freq) {
   FakeBoard::ToneEvent e = { (int) freq, board.ms() };

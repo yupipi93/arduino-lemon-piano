@@ -1084,6 +1084,117 @@ static void test_three_sizes_of_every_theme() {
      std::to_string(announce));
 }
 
+
+// ── 27. Battery, outdoors (2026-12-09) ──────────────────────────────────────
+// The bug Sergio reported: no ground clip, on a battery, outside. The circuit
+// floats, so the DC divider sees nothing (touchDepth 0); only the capacitance
+// of the finger on the lemon moves (capTouchDepth). Each scenario boots a board
+// with the power situation already in place, as the real piano would.
+static void bootPowered(int dcDip, int capRise, int capNoise) {
+  board = FakeBoard();
+  board.touchDepth = dcDip;
+  board.capTouchDepth = capRise;
+  board.capNoiseSpan = capNoise;
+  Serial = FakeSerial();
+  level = 1;
+  setup();
+  runFor(200);
+}
+static int freePlayNotesRight() {
+  const int expect[7] = {NOTE_C5, NOTE_D5, NOTE_E5, NOTE_F5, NOTE_G5, NOTE_A5, NOTE_B5};
+  int right = 0;
+  for (int k = 0; k < 7; k++) {
+    size_t tm = toneMark();
+    touchKey(k);
+    std::vector<int> t = tonesSince(tm);
+    if (!t.empty() && t[0] == expect[k]) right++;
+  }
+  return right;
+}
+static size_t tonesWhileIdle(uint32_t ms) {
+  size_t tm = toneMark();
+  runFor(ms);
+  return tonesSince(tm).size();
+}
+
+static void test_battery_outdoors() {
+  section("27. Battery outdoors: no clip, no earth, only capacitance moves");
+
+  // Negative control first: this is what the DC-only firmware saw.
+  bootPowered(0, 0, 4);
+  toggleFreePlayByHold();
+  eqInt(freePlayNotesRight(), 0, "control: with neither sense moving, no lemon plays (the reported bug)");
+
+  bootPowered(0, 25, 4);                 // a +25 count share, noise 4 p-p
+  toggleFreePlayByHold();
+  eqInt(level, FREE_PLAY, "on battery, outdoors: free play is reachable");
+  eqInt(freePlayNotesRight(), 7, "  ...and all seven lemons play their own note from capacitance alone");
+  eqInt((int) tonesWhileIdle(10000), 0, "  ...and ten idle seconds play nothing (no ghosts)");
+
+  size_t tm = toneMark();
+  board.touched[3] = true; runFor(2000);
+  board.touched[3] = false; runFor(300);
+  eqInt((int) tonesSince(tm).size(), 1, "  ...a lemon held two seconds is ONE note, not a stutter");
+
+  bootPowered(0, 25, 4);
+  size_t sm = serialMark();
+  touchKey(5);                           // level 1's first note
+  ok(serialSince(sm, "OK 1/10"), "  ...and the game scores it too, not only free play");
+
+  // The floor, measured on this model: the auto margin is 2 x the combined
+  // noise, so a rise of 3x the capacitive noise p-p is on the line (6 of 7
+  // played) and 4x is clear. Below that, SENS + is the answer.
+  bootPowered(0, 16, 4);                 // a weak touch: 4x the noise
+  toggleFreePlayByHold();
+  eqInt(freePlayNotesRight(), 7, "a weak capacitive touch (+16 against noise 4) still plays all seven");
+}
+
+static void test_every_power_situation() {
+  section("28. The same firmware on a charger, with a clip, and on a noisy charger");
+
+  bootPowered(150, 0, 0);                // mains charger, measured 132-200 count dips
+  toggleFreePlayByHold();
+  eqInt(freePlayNotesRight(), 7, "mains charger, no clip (DC dip, no capacitive help): all seven play");
+
+  bootPowered(280, -60, 4);              // ground clip: DC dip huge, the share FALLS
+  toggleFreePlayByHold();
+  eqInt(freePlayNotesRight(), 7, "ground clip (the capacitive reading falls): a falling share never cancels the DC touch");
+
+  bootPowered(30, -60, 4);               // clip, light finger: small DC dip, share falls a lot
+  toggleFreePlayByHold();
+  eqInt(freePlayNotesRight(), 7, "ground clip, light finger (DC 30, share -60): the fall is clamped, all seven play");
+
+  bootPowered(150, 20, 30);              // charger common-mode noise on the share
+  ok(touchMargin >= AUTO_MARGIN_MIN, "noisy charger: calibration still settles",
+     "margin = " + std::to_string(touchMargin));
+  eqInt((int) tonesWhileIdle(10000), 0, "  ...a share with 30 counts of noise plays no ghost in ten idle seconds");
+  toggleFreePlayByHold();
+  eqInt(freePlayNotesRight(), 7, "  ...and the DC touch still plays all seven");
+
+  bootPowered(0, 25, 4);
+  ok(board.serial.find("capnoise=") != std::string::npos,
+     "the boot log reports each key's capacitive baseline and noise");
+}
+
+
+static void test_cap_baseline_follows_drift() {
+  section("29. The capacitive baseline follows a slow drift, down as well as up");
+  // Calibrate, then let the resting level fall 40 counts over two minutes with
+  // nobody touching. A baseline that sticks high (an integer EMA truncating at
+  // /8 can sit 7 counts above the truth) eats a weak touch; this one must not.
+  bootPowered(0, 16, 4);
+  board.capDriftPerMin = -20;
+  toggleFreePlayByHold();
+  runFor(120000);
+  eqInt(freePlayNotesRight(), 7, "after a 40-count downward drift, a weak touch (+16, noise 4) still plays all seven");
+
+  bootPowered(0, 16, 4);
+  board.capDriftPerMin = 20;
+  toggleFreePlayByHold();
+  eqInt((int) tonesWhileIdle(120000), 0, "an upward drift of 40 counts in two minutes plays no ghost");
+  eqInt(freePlayNotesRight(), 7, "  ...and afterwards a weak touch still plays all seven");
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && std::string(argv[1]) == "-v") board.traceSerial = true;
   printf("\n\033[1mLemon Piano V5.5 — firmware on a fake board\033[0m\n");
@@ -1115,6 +1226,9 @@ int main(int argc, char **argv) {
   test_free_play_wave_starts_at_the_key();
   test_five_taps_replay_the_theme();
   test_three_sizes_of_every_theme();
+  test_battery_outdoors();
+  test_every_power_situation();
+  test_cap_baseline_follows_drift();
 
   printf("\n%d checks, \033[%sm%d failed\033[0m\n\n",
          checks, failures ? "31" : "32", failures);

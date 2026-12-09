@@ -737,6 +737,12 @@ int  chordLeaving = -1;                 // 0 = the first voice looks gone, 1 = t
 
 int  baseline[KEY_COUNT];      // each key's resting level (measured, then tracked)
 int  noiseLevel[KEY_COUNT];    // peak-to-peak idle noise, from calibration
+#ifndef VELXIO_EMULATION
+int capBase[KEY_COUNT];        // resting capacitive reading x16 (readKey(), CAP_SENSE)
+int capNoise[KEY_COUNT];       // its peak-to-peak idle noise
+int capLast[KEY_COUNT];        // the last raw capacitive reading
+inline int capBaseValue(uint8_t i) { return (capBase[i] + 8) >> 4; }
+#endif
 unsigned long touchedSince[KEY_COUNT];  // when this key started reading touched
 unsigned long lastBaselineTick = 0;
 unsigned long ledMeterUntil = 0;        // bar is showing the level until this ms
@@ -1003,6 +1009,8 @@ void loop() {
       Serial.print(keyTouched(i) ? '*' : ' ');
 #ifndef VELXIO_EMULATION
       Serial.print(analogRead(i));
+      Serial.print('/');
+      Serial.print(capLast[i] - capBaseValue(i));   // capacitive rise, raw counts
 #endif
     }
     Serial.println();
@@ -1114,7 +1122,8 @@ void allLedsOn() {
 }
 
 // Is key i currently touched/pressed? The single point where the two sensing
-// models meet: real hardware = analog rise above the calibrated baseline;
+// models meet: real hardware = a DIP below the calibrated baseline (DC divider,
+// plus the capacitive rise folded in below, CAP_SENSE);
 // Velxio emulation = active-low keys (analog-low via pull-ups on A0..A5,
 // digital-low on D12 for key 7).
 // Four-sample average, as the 2019 rig did: cheap noise rejection on a signal
@@ -1143,6 +1152,137 @@ void allLedsOn() {
 const uint8_t SETTLE_MAX = 12;   // hard stop, so a noisy channel cannot stall the scan
 const int     SETTLE_EPS = 1;    // counts: settled once two in a row are this close
 
+// ── THE SECOND SENSE: CAPACITANCE (2026-12-09) ──────────────────────────────
+// The DC reading above is a voltage divider: 1 MOhm up, the player's body down.
+// It only moves if the body has a way BACK to the circuit's GND. With no clip
+// that way back is EARTH: a mains charger ties the circuit to the house wiring
+// and the floor ties the player to it. On a battery the circuit floats, so the
+// divider has nothing to divide against. Indoors the walls still put 50 Hz hum
+// on the player, which shakes the node and sometimes fires a note; outdoors
+// there is no hum and no earth, and the keys go dead (Sergio, 2026-12-09:
+// "con la batería depende de si lo uso en una habitación o al aire libre").
+//
+// A finger on a lemon ALSO adds capacitance to the key node, and capacitance
+// needs no earth: it is measured against the circuit itself. This reads it with
+// the ADC alone, the same 1 MOhm pull-ups, no new part, and it works on A6
+// (ADC-only, no digital buffer), where a charge-time method could not:
+//
+//   1. select the ADC's internal 0 V channel and convert: the sample-and-hold
+//      cap (~14 pF) is now empty;
+//   2. switch the mux to the key, sitting at 5 V through its pull-up, and
+//      convert at once: the key's charge is shared with the empty S/H cap.
+//
+//      reading = 1023 x C_key / (C_key + C_sh)
+//
+// so MORE capacitance (lemon + finger + body) reads HIGHER. The ADC runs at
+// 500 kHz for these (3 us sampling window), short against the 1 MOhm recharge
+// (tau ~50 us), so the pull-up barely refills the node while it is sampled.
+// The samples on one key are CAP_RECOVER_US apart; the node does not fully
+// refill in that time, but it is the same every time, so the baseline absorbs
+// it and a bigger capacitance still reads higher (the steady state is
+// monotonic in C).
+//
+// How the two senses combine: the capacitive RISE above its own baseline is
+// scaled by its own measured noise (CAP_NOISE_UNITS counts per noise
+// peak-to-peak, the size of a clean DC channel's noise) and SUBTRACTED from the
+// DC reading. Everything downstream keeps working in its units: a touch still
+// drags readKey() down, the margin, the SENS buttons, smart adjust, chords and
+// baseline tracking are untouched. Only a rise counts: with a ground clip the
+// DC dip is huge and the capacitive reading may FALL (the node voltage itself
+// sags), so a negative capacitive term is clamped to zero and can never cancel
+// a DC touch.
+#if !defined(VELXIO_EMULATION)
+#define CAP_SENSE 1
+const uint8_t CAP_SAMPLES     = 4;    // charge-share conversions per reading
+const uint8_t CAP_RECOVER_US  = 50;   // gap between samples on one key (~1.5 tau)
+const int     CAP_NOISE_UNITS = 2;    // capacitive noise p-p maps to this many counts
+const int     CAP_NOISE_FLOOR = 3;    // never trust a measured noise below this
+const int     CAP_RISE_MAX    = 600;  // clamp, so one wild sample cannot wrap an int
+
+// capBase[] / capNoise[] / capLast[] are declared with the other key globals.
+
+#if defined(__AVR__)
+static uint16_t adcConvertNow() {
+  ADCSRA |= _BV(ADSC);
+  while (ADCSRA & _BV(ADSC)) {}
+  return ADC;
+}
+
+// Raw capacitive reading of key i, averaged over CAP_SAMPLES charge shares.
+int capRaw(uint8_t i) {
+  const uint8_t savedA = ADCSRA;
+  const uint8_t ref = _BV(REFS0);                  // AVcc, as analogRead uses
+  ADCSRA = (savedA & ~0x07) | 0x05;                // prescaler 32 -> 500 kHz
+  uint16_t sum = 0;
+  for (uint8_t n = 0; n < CAP_SAMPLES; n++) {
+    ADMUX = ref | 0x0F;                            // internal 0 V
+    adcConvertNow();                               // S/H cap emptied
+    // The share happens at the mux write and is held 1.5 ADC clocks after
+    // ADSC. An interrupt landing between the two (Timer0 every 1 ms, Timer2
+    // while a tone plays) would give the pull-up ~5 us more to refill the
+    // node: one sample ~50 counts high, a phantom touch about once a second.
+    // So those two writes are atomic; the busy-wait is not.
+    const uint8_t sreg = SREG;
+    cli();
+    ADMUX = ref | (i & 0x07);                      // the key, at 5 V: shared now
+    ADCSRA |= _BV(ADSC);
+    SREG = sreg;
+    while (ADCSRA & _BV(ADSC)) {}
+    sum += ADC;                                    // charge shared, measured
+    delayMicroseconds(CAP_RECOVER_US);
+  }
+  ADCSRA = savedA;                                 // analogRead's own clock back
+  return (int) (sum / CAP_SAMPLES);
+}
+#else
+// Host tests: the fake board models the charge share (test/arduino/Arduino.h).
+int capRaw(uint8_t i) { return fakeCapRead(i, CAP_SAMPLES, CAP_RECOVER_US); }
+#endif
+
+// The resting level is kept x16 (capBase[] holds sixteenths): a plain integer
+// EMA with /8 truncates and can stick up to 7 counts high after a downward
+// drift, and since a fall is clamped to zero nothing would pull it back; every
+// touch would lose those counts (independent review, 2026-12-09; test 29).
+// capBaseValue() is defined with the key globals, so DEBUG_TOUCH can use it.
+
+// How far key i's capacitance has risen above its resting level, in DC-equivalent
+// counts (noise-scaled). Never negative.
+int capTouchCounts(uint8_t i, int raw) {
+  long rise = (long) raw - capBaseValue(i);
+  if (rise <= 0) return 0;
+  if (rise > CAP_RISE_MAX) rise = CAP_RISE_MAX;
+  int noise = capNoise[i] < CAP_NOISE_FLOOR ? CAP_NOISE_FLOOR : capNoise[i];
+  return (int) (rise * CAP_NOISE_UNITS / noise);
+}
+
+// Measure every key's resting capacitance and its noise. Runs at the top of
+// autoCalibrate(), hands off the fruit, before the combined readings are taken.
+void calibrateCap() {
+  for (uint8_t i = 0; i < KEY_COUNT; i++) {
+    long sum = 0;
+    int lo = 1023, hi = 0;
+    for (uint8_t n = 0; n < CAL_SAMPLES; n++) {
+      int v = capRaw(i);
+      sum += v;
+      if (v < lo) lo = v;
+      if (v > hi) hi = v;
+      delay(1);
+    }
+    capBase[i] = (int) ((sum * 16) / CAL_SAMPLES);
+    capNoise[i] = hi - lo;
+    capLast[i] = capBaseValue(i);
+  }
+}
+
+// Called by trackBaselines() with the same verdict it uses for the DC baseline:
+// follow drift while idle, jump when a key was declared stuck.
+void trackCapBaseline(uint8_t i, bool jump) {
+  int target = capLast[i] * 16;
+  if (jump) capBase[i] = target;
+  else capBase[i] += (target - capBase[i]) / BASELINE_DIVISOR;
+}
+#endif
+
 int readKey(uint8_t i) {
 #ifdef VELXIO_EMULATION
   if (i == 6) {
@@ -1163,7 +1303,15 @@ int readKey(uint8_t i) {
   for (uint8_t n = 0; n < 4; n++) {
     sum += analogRead(i);
   }
-  return (int) (sum / 4);
+  int dc = (int) (sum / 4);
+#ifdef CAP_SENSE
+  // The node is settled and at its idle voltage: read its capacitance now.
+  capLast[i] = capRaw(i);
+  int v = dc - capTouchCounts(i, capLast[i]);
+  return v < 0 ? 0 : v;
+#else
+  return dc;
+#endif
 }
 
 // Where this key's trigger point sits right now: its own resting level, minus the
@@ -1226,6 +1374,9 @@ void autoCalibrate() {
   log(F("Auto-calibrating - LEDs running = HANDS OFF THE FRUIT..."));
   soundCalStart();
   allLedsOff();
+#ifdef CAP_SENSE
+  calibrateCap();          // capacitance baselines first: readKey() needs them
+#endif
 
   int worstNoise = 0;
   for (uint8_t i = 0; i < KEY_COUNT; i++) {
@@ -1263,6 +1414,10 @@ void autoCalibrate() {
       Serial.print(F("  key ")); Serial.print(i + 1);
       Serial.print(F(" baseline=")); Serial.print(baseline[i]);
       Serial.print(F(" noise=")); Serial.print(noiseLevel[i]);
+#ifdef CAP_SENSE
+      Serial.print(F(" cap=")); Serial.print(capBaseValue(i));
+      Serial.print(F(" capnoise=")); Serial.print(capNoise[i]);
+#endif
       Serial.print(F(" -> threshold=")); Serial.println(thresholdFor(i));
     }
     Serial.print(F("auto margin=")); Serial.print(touchMargin);
@@ -1292,6 +1447,9 @@ void trackBaselines() {
     if (v > thresholdFor(i)) {
       touchedSince[i] = 0;
       baseline[i] += (v - baseline[i]) / BASELINE_DIVISOR;
+#ifdef CAP_SENSE
+      trackCapBaseline(i, false);
+#endif
     } else if (touchedSince[i] == 0) {
       touchedSince[i] = now;
     } else if (now - touchedSince[i] > STUCK_MS) {
@@ -1299,6 +1457,12 @@ void trackBaselines() {
         Serial.print(F("!!! key ")); Serial.print(i + 1);
         Serial.println(F(" stuck touched - re-baselining it (noise, not a finger?)"));
       }
+#ifdef CAP_SENSE
+      // Capacitance first: once its rise is gone, the combined reading is
+      // the DC level again, and that is what the DC baseline must hold.
+      trackCapBaseline(i, true);
+      v = readKey(i);
+#endif
       baseline[i] = v;
       touchedSince[i] = 0;
       soundStuck();
