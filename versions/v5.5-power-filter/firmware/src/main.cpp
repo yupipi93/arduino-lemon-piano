@@ -1177,10 +1177,20 @@ const int     SETTLE_EPS = 1;    // counts: settled once two in a row are this c
 // so MORE capacitance (lemon + finger + body) reads HIGHER. The ADC runs at
 // 500 kHz for these (3 us sampling window), short against the 1 MOhm recharge
 // (tau ~50 us), so the pull-up barely refills the node while it is sampled.
-// The samples on one key are CAP_RECOVER_US apart; the node does not fully
-// refill in that time, but it is the same every time, so the baseline absorbs
-// it and a bigger capacitance still reads higher (the steady state is
-// monotonic in C).
+//
+// WHEN TO SAMPLE (research, 2026-12-09, docs/research/clipless-battery-touch.md):
+//   - a share pulls the node ~1.6 V down and it needs ~400 us to come back, and
+//     a touch makes that recovery SLOWER. Two shares on one pin 50 us apart
+//     read the second one low by an amount that grows with the touch, the
+//     opposite sign to the signal. So one ROUND samples each of the seven keys
+//     ONCE, rounds are at least CAP_ROUND_US apart, and after a round the scan
+//     waits CAP_SETTLE_US so the next DC read finds every node home again;
+//   - 50 Hz hum is clipped at the rail, so it only ever pulls a share DOWN.
+//     Each key keeps its last CAP_RING shares (16 x 1.25 ms = one 20 ms mains
+//     period) and the reading is their MEDIAN, which a clipped dip cannot move.
+//   Rounds happen inside readKey(), as often as the firmware reads keys and no
+//   more often than CAP_ROUND_US: about every 1.3 ms in a busy loop, so a touch
+//   moves the median within ~12 ms.
 //
 // How the two senses combine: the capacitive RISE above its own baseline is
 // scaled by its own measured noise (CAP_NOISE_UNITS counts per noise
@@ -1193,51 +1203,92 @@ const int     SETTLE_EPS = 1;    // counts: settled once two in a row are this c
 // a DC touch.
 #if !defined(VELXIO_EMULATION)
 #define CAP_SENSE 1
-const uint8_t CAP_SAMPLES     = 4;    // charge-share conversions per reading
-const uint8_t CAP_RECOVER_US  = 50;   // gap between samples on one key (~1.5 tau)
-const int     CAP_NOISE_UNITS = 2;    // capacitive noise p-p maps to this many counts
-const int     CAP_NOISE_FLOOR = 3;    // never trust a measured noise below this
-const int     CAP_RISE_MAX    = 600;  // clamp, so one wild sample cannot wrap an int
+const uint8_t  CAP_RING        = 16;   // shares kept per key (median of these)
+const uint16_t CAP_ROUND_US    = 1250; // min gap between rounds: 16 rounds = 20 ms
+const uint16_t CAP_SETTLE_US   = 350;  // after a round, before any DC read
+const int      CAP_NOISE_UNITS = 2;    // capacitive noise p-p maps to this many counts
+const int      CAP_NOISE_FLOOR = 3;    // never trust a measured noise below this
+const int      CAP_RISE_MAX    = 600;  // clamp, so one wild sample cannot wrap an int
 
 // capBase[] / capNoise[] / capLast[] are declared with the other key globals.
+uint16_t capRing[KEY_COUNT][CAP_RING];
+uint8_t  capHead = 0;
+uint8_t  capDirty = 0;                 // bit i: key i's median is out of date
+unsigned long lastCapRound = 0;
+bool     capRingPrimed = false;
 
 #if defined(__AVR__)
-static uint16_t adcConvertNow() {
+// One charge share on key i (ADC already at 500 kHz, see capRound()).
+static uint16_t capShare(uint8_t i) {
+  const uint8_t ref = _BV(REFS0);                  // AVcc, as analogRead uses
+  ADMUX = ref | 0x0F;                              // internal 0 V
   ADCSRA |= _BV(ADSC);
+  while (ADCSRA & _BV(ADSC)) {}                    // S/H cap emptied
+  // The share happens at the mux write and is held 1.5 ADC clocks after ADSC.
+  // An interrupt landing between the two (Timer0 every 1 ms, Timer2 while a
+  // tone plays) would give the pull-up ~5 us more to refill the node: one
+  // sample ~50 counts high. So those two writes are atomic; the wait is not.
+  const uint8_t sreg = SREG;
+  cli();
+  ADMUX = ref | (i & 0x07);                        // the key, at 5 V: shared now
+  ADCSRA |= _BV(ADSC);
+  SREG = sreg;
   while (ADCSRA & _BV(ADSC)) {}
   return ADC;
 }
-
-// Raw capacitive reading of key i, averaged over CAP_SAMPLES charge shares.
-int capRaw(uint8_t i) {
+static void capRoundShares(uint16_t out[KEY_COUNT]) {
   const uint8_t savedA = ADCSRA;
-  const uint8_t ref = _BV(REFS0);                  // AVcc, as analogRead uses
   ADCSRA = (savedA & ~0x07) | 0x05;                // prescaler 32 -> 500 kHz
-  uint16_t sum = 0;
-  for (uint8_t n = 0; n < CAP_SAMPLES; n++) {
-    ADMUX = ref | 0x0F;                            // internal 0 V
-    adcConvertNow();                               // S/H cap emptied
-    // The share happens at the mux write and is held 1.5 ADC clocks after
-    // ADSC. An interrupt landing between the two (Timer0 every 1 ms, Timer2
-    // while a tone plays) would give the pull-up ~5 us more to refill the
-    // node: one sample ~50 counts high, a phantom touch about once a second.
-    // So those two writes are atomic; the busy-wait is not.
-    const uint8_t sreg = SREG;
-    cli();
-    ADMUX = ref | (i & 0x07);                      // the key, at 5 V: shared now
-    ADCSRA |= _BV(ADSC);
-    SREG = sreg;
-    while (ADCSRA & _BV(ADSC)) {}
-    sum += ADC;                                    // charge shared, measured
-    delayMicroseconds(CAP_RECOVER_US);
-  }
+  for (uint8_t i = 0; i < KEY_COUNT; i++) out[i] = capShare(i);
   ADCSRA = savedA;                                 // analogRead's own clock back
-  return (int) (sum / CAP_SAMPLES);
 }
 #else
 // Host tests: the fake board models the charge share (test/arduino/Arduino.h).
-int capRaw(uint8_t i) { return fakeCapRead(i, CAP_SAMPLES, CAP_RECOVER_US); }
+static void capRoundShares(uint16_t out[KEY_COUNT]) {
+  for (uint8_t i = 0; i < KEY_COUNT; i++) out[i] = (uint16_t) fakeCapShare(i);
+}
 #endif
+
+// One round: a share on every key, into the rings.
+void capRound() {
+  uint16_t s[KEY_COUNT];
+  capRoundShares(s);
+  for (uint8_t i = 0; i < KEY_COUNT; i++) capRing[i][capHead] = s[i];
+  capHead = (uint8_t) ((capHead + 1) % CAP_RING);
+  capDirty = 0x7F;
+  lastCapRound = micros();
+  delayMicroseconds(CAP_SETTLE_US);
+}
+
+// Fill every ring from scratch (boot, recalibration): CAP_RING spaced rounds.
+void capPrime() {
+  for (uint8_t n = 0; n < CAP_RING; n++) {
+    capRound();
+    delayMicroseconds(CAP_ROUND_US - CAP_SETTLE_US);
+  }
+  capRingPrimed = true;
+}
+
+// The median of key i's ring (cached until the next round).
+int capMedian(uint8_t i) {
+  if (!(capDirty & (1 << i))) return capLast[i];
+  uint16_t v[CAP_RING];
+  for (uint8_t n = 0; n < CAP_RING; n++) {          // insertion sort, 16 items
+    uint16_t x = capRing[i][n];
+    int8_t k = (int8_t) n - 1;
+    while (k >= 0 && v[k] > x) { v[k + 1] = v[k]; k--; }
+    v[k + 1] = x;
+  }
+  capLast[i] = (int) ((v[CAP_RING / 2 - 1] + v[CAP_RING / 2] + 1) / 2);
+  capDirty &= (uint8_t) ~(1 << i);
+  return capLast[i];
+}
+
+// A round if one is due. Called from readKey(), after its DC conversions.
+void capService() {
+  if (!capRingPrimed) { capPrime(); return; }
+  if (micros() - lastCapRound >= CAP_ROUND_US) capRound();
+}
 
 // The resting level is kept x16 (capBase[] holds sixteenths): a plain integer
 // EMA with /8 truncates and can stick up to 7 counts high after a downward
@@ -1258,28 +1309,47 @@ int capTouchCounts(uint8_t i, int raw) {
 // Measure every key's resting capacitance and its noise. Runs at the top of
 // autoCalibrate(), hands off the fruit, before the combined readings are taken.
 void calibrateCap() {
-  for (uint8_t i = 0; i < KEY_COUNT; i++) {
-    long sum = 0;
-    int lo = 1023, hi = 0;
-    for (uint8_t n = 0; n < CAL_SAMPLES; n++) {
-      int v = capRaw(i);
-      sum += v;
-      if (v < lo) lo = v;
-      if (v > hi) hi = v;
-      delay(1);
+  capPrime();
+  long sum[KEY_COUNT];
+  int lo[KEY_COUNT], hi[KEY_COUNT];
+  for (uint8_t i = 0; i < KEY_COUNT; i++) { sum[i] = 0; lo[i] = 1023; hi[i] = 0; }
+  for (uint8_t n = 0; n < CAL_SAMPLES; n++) {
+    for (uint8_t r = 0; r < 4; r++) {              // 4 fresh rounds per sample
+      delayMicroseconds(CAP_ROUND_US - CAP_SETTLE_US);
+      capRound();
     }
-    capBase[i] = (int) ((sum * 16) / CAL_SAMPLES);
-    capNoise[i] = hi - lo;
-    capLast[i] = capBaseValue(i);
+    for (uint8_t i = 0; i < KEY_COUNT; i++) {
+      int v = capMedian(i);
+      sum[i] += v;
+      if (v < lo[i]) lo[i] = v;
+      if (v > hi[i]) hi[i] = v;
+    }
+  }
+  for (uint8_t i = 0; i < KEY_COUNT; i++) {
+    capBase[i] = (int) ((sum[i] * 16) / CAL_SAMPLES);
+    capNoise[i] = hi[i] - lo[i];
   }
 }
 
 // Called by trackBaselines() with the same verdict it uses for the DC baseline:
 // follow drift while idle, jump when a key was declared stuck.
+//
+// Drift is slow; a touch is not. Just after a release the DC side is already
+// home while the capacitive median still lags for ~12 ms, and an idle tick in
+// that window would teach the baseline the touch. So idle tracking only follows
+// an UPWARD gap of at most CAP_TRACK_BAND noise widths; a bigger rise that
+// lasts reads as touched and is the stuck-key path's job (jump = true). A
+// FALL is always followed: it never reads as touched (it is clamped), so the
+// stuck path would never rescue a baseline left high, and every touch would
+// lose those counts for good.
+const int CAP_TRACK_BAND = 4;
 void trackCapBaseline(uint8_t i, bool jump) {
-  int target = capLast[i] * 16;
-  if (jump) capBase[i] = target;
-  else capBase[i] += (target - capBase[i]) / BASELINE_DIVISOR;
+  int target = capMedian(i) * 16;
+  if (jump) { capBase[i] = target; return; }
+  int noise = capNoise[i] < CAP_NOISE_FLOOR ? CAP_NOISE_FLOOR : capNoise[i];
+  int gap = (target - capBase[i]) / 16;
+  if (gap > CAP_TRACK_BAND * noise) return;
+  capBase[i] += (target - capBase[i]) / BASELINE_DIVISOR;
 }
 #endif
 
@@ -1305,9 +1375,10 @@ int readKey(uint8_t i) {
   }
   int dc = (int) (sum / 4);
 #ifdef CAP_SENSE
-  // The node is settled and at its idle voltage: read its capacitance now.
-  capLast[i] = capRaw(i);
-  int v = dc - capTouchCounts(i, capLast[i]);
+  // The DC conversions are done: a capacitive round may run now (the settle
+  // pause at its end keeps it out of the next DC read).
+  capService();
+  int v = dc - capTouchCounts(i, capMedian(i));
   return v < 0 ? 0 : v;
 #else
   return dc;

@@ -1160,9 +1160,12 @@ static void test_every_power_situation() {
   toggleFreePlayByHold();
   eqInt(freePlayNotesRight(), 7, "ground clip (the capacitive reading falls): a falling share never cancels the DC touch");
 
-  bootPowered(30, -60, 4);               // clip, light finger: small DC dip, share falls a lot
+  bootPowered(20, -80, 4);               // clip, light finger: small DC dip, share falls a lot
   toggleFreePlayByHold();
-  eqInt(freePlayNotesRight(), 7, "ground clip, light finger (DC 30, share -60): the fall is clamped, all seven play");
+  eqInt(freePlayNotesRight(), 7, "ground clip, light finger (DC 20, share -80): the fall is clamped, all seven play");
+  board.touched[2] = true; runFor(1000);
+  ok(keyStillDown(2), "  ...and a lemon held a full second is STILL down once the capacitive median has fallen");
+  board.touched[2] = false; runFor(300);
 
   bootPowered(150, 20, 30);              // charger common-mode noise on the share
   ok(touchMargin >= AUTO_MARGIN_MIN, "noisy charger: calibration still settles",
@@ -1193,6 +1196,55 @@ static void test_cap_baseline_follows_drift() {
   toggleFreePlayByHold();
   eqInt((int) tonesWhileIdle(120000), 0, "an upward drift of 40 counts in two minutes plays no ghost");
   eqInt(freePlayNotesRight(), 7, "  ...and afterwards a weak touch still plays all seven");
+}
+
+
+static void test_cap_hum_indoors() {
+  section("30. Battery indoors: hum knocks one share in three down, the median ignores it");
+  // 50 Hz hum clips at the rail, so it only drags a share DOWN, here by 200
+  // counts on one share in three. The reading is the median of the last 16
+  // shares, which a minority of dips cannot move. A MEAN would carry 5 or 6
+  // of those dips at a time, jitter by ~12 counts and bury a weak touch.
+  bootPowered(0, 16, 4);
+  board.capHumDipEvery = 3; board.capHumDip = 200;
+  autoCalibrate();                       // recalibrate with the hum present
+  toggleFreePlayByHold();
+  eqInt(freePlayNotesRight(), 7, "with hum dips on a third of the shares, a weak touch (+16) still plays all seven");
+  eqInt((int) tonesWhileIdle(10000), 0, "  ...and ten idle seconds with hum play no ghost");
+}
+
+
+static void test_cap_baseline_never_learns_a_touch() {
+  section("31. The capacitive baseline never learns a touch from the lag after a release");
+  // On a charger the DC side lets go the instant the finger lifts, while the
+  // capacitive median lags ~12 ms. An idle tick in that window must not pull
+  // the baseline toward the touch, however many lemons are played.
+  bootPowered(150, 120, 4);
+  toggleFreePlayByHold();
+  for (int r = 0; r < 12; r++)
+    for (int k = 0; k < 7; k++) touchKey(k, 130, 20);
+  runFor(2000);
+  int worst = 0;
+  for (int k = 0; k < 7; k++) {
+    int d = capBaseValue(k) - board.capBaseline; if (d < 0) d = -d;
+    if (d > worst) worst = d;
+  }
+  ok(worst <= 6, "after 84 touches the capacitive baselines are still at rest",
+     "worst offset " + std::to_string(worst) + " counts");
+}
+
+
+static void test_cap_baseline_follows_a_sudden_fall() {
+  section("32. A sudden fall in resting capacitance is followed, not left behind");
+  // The box is moved, or a lead is re-routed: every key's resting share drops
+  // 60 counts at once and stays there. A fall never reads as touched, so if
+  // tracking refused it, the stuck-key path could not rescue it either, and a
+  // weak touch would stay buried under 60 counts for the rest of the game.
+  bootPowered(0, 30, 4);
+  toggleFreePlayByHold();
+  board.capBaseline -= 60;
+  runFor(30000);
+  eqInt(freePlayNotesRight(), 7, "after a 60-count fall, a touch (+30) still plays all seven");
 }
 
 int main(int argc, char **argv) {
@@ -1229,6 +1281,9 @@ int main(int argc, char **argv) {
   test_battery_outdoors();
   test_every_power_situation();
   test_cap_baseline_follows_drift();
+  test_cap_hum_indoors();
+  test_cap_baseline_never_learns_a_touch();
+  test_cap_baseline_follows_a_sudden_fall();
 
   printf("\n%d checks, \033[%sm%d failed\033[0m\n\n",
          checks, failures ? "31" : "32", failures);

@@ -67,38 +67,53 @@ int readKey(uint8_t i) {
   return analogRead(i);
 }
 
-// ── Capacitive reading (2026-12-09), the same method as the game's capRaw() ──
+// ── Capacitive reading (2026-12-09), the same method as the game (capRound) ──
 // Empty the ADC's sample-and-hold on the internal 0 V channel, then share it
 // with the key node (held at 5 V by its 1 MOhm pull-up). More capacitance on
 // the lemon = a HIGHER reading. Needs no earth: this is the sense that must
 // move on a battery, outdoors, with no clip. The game firmware must stay in
-// step with these numbers (src/main.cpp, CAP_SAMPLES / CAP_RECOVER_US).
+// step with these numbers (src/main.cpp, CAP_RING / CAP_ROUND_US).
 int capBase[KEY_COUNT];
 int capNoise[KEY_COUNT];
 int capMaxRise[KEY_COUNT];
 
-static uint16_t adcConvertNow() {
+// One share on key i, ADC already at 500 kHz. Mux write + ADSC atomic, as in
+// the game: an ISR in between would read as a fake rise.
+static uint16_t capShare(uint8_t i) {
+  ADMUX = _BV(REFS0) | 0x0F;                     // internal 0 V
   ADCSRA |= _BV(ADSC);
+  while (ADCSRA & _BV(ADSC)) {}                  // S/H emptied
+  const uint8_t sreg = SREG;
+  cli();
+  ADMUX = _BV(REFS0) | (i & 0x07);               // the key: shared now
+  ADCSRA |= _BV(ADSC);
+  SREG = sreg;
   while (ADCSRA & _BV(ADSC)) {}
   return ADC;
 }
-int capRaw(uint8_t i) {
+
+// The game's scheme exactly: 16 rounds 1.25 ms apart (one 20 ms mains period),
+// each round one share per key, and each key's reading is the MEDIAN of its 16.
+void capMedians(int out[KEY_COUNT]) {
+  static uint16_t ring[KEY_COUNT][16];
   const uint8_t savedA = ADCSRA;
-  ADCSRA = (savedA & ~0x07) | 0x05;              // 500 kHz
-  uint16_t sum = 0;
-  for (uint8_t n = 0; n < 4; n++) {
-    ADMUX = _BV(REFS0) | 0x0F;  adcConvertNow();  // S/H to 0 V
-    const uint8_t sreg = SREG;                   // mux write + ADSC atomic,
-    cli();                                       // as in the game (an ISR in
-    ADMUX = _BV(REFS0) | (i & 0x07);             // between = a fake rise)
-    ADCSRA |= _BV(ADSC);
-    SREG = sreg;
-    while (ADCSRA & _BV(ADSC)) {}
-    sum += ADC;
-    delayMicroseconds(50);
+  for (uint8_t r = 0; r < 16; r++) {
+    unsigned long t0 = micros();
+    ADCSRA = (savedA & ~0x07) | 0x05;            // 500 kHz
+    for (uint8_t i = 0; i < KEY_COUNT; i++) ring[i][r] = capShare(i);
+    ADCSRA = savedA;
+    while (micros() - t0 < 1250) {}
   }
-  ADCSRA = savedA;
-  return (int) (sum / 4);
+  for (uint8_t i = 0; i < KEY_COUNT; i++) {
+    uint16_t v[16];
+    for (uint8_t n = 0; n < 16; n++) {
+      uint16_t x = ring[i][n];
+      int8_t k = (int8_t) n - 1;
+      while (k >= 0 && v[k] > x) { v[k + 1] = v[k]; k--; }
+      v[k + 1] = x;
+    }
+    out[i] = (int) ((v[7] + v[8] + 1) / 2);
+  }
 }
 
 void measureBaselines() {
@@ -115,20 +130,27 @@ void measureBaselines() {
     }
     baseline[i] = (int) (sum / CAL_SAMPLES);
     noise[i]    = hi - lo;
-    long csum = 0;
-    int clo = 1023, chi = 0;
-    for (uint8_t n = 0; n < CAL_SAMPLES; n++) {
-      int c = capRaw(i);
-      csum += c;
-      if (c < clo) clo = c;
-      if (c > chi) chi = c;
-      delay(2);
-    }
-    capBase[i] = (int) (csum / CAL_SAMPLES);
-    capNoise[i] = chi - clo;
     capMaxRise[i] = 0;
+    capBase[i] = 0; capNoise[i] = 0;
     minSeen[i]  = 1023;
     maxSeen[i]  = 0;
+  }
+
+  {
+    long csum[KEY_COUNT]; int clo[KEY_COUNT], chi[KEY_COUNT], c[KEY_COUNT];
+    for (uint8_t i = 0; i < KEY_COUNT; i++) { csum[i] = 0; clo[i] = 1023; chi[i] = 0; }
+    for (uint8_t n = 0; n < 24; n++) {
+      capMedians(c);
+      for (uint8_t i = 0; i < KEY_COUNT; i++) {
+        csum[i] += c[i];
+        if (c[i] < clo[i]) clo[i] = c[i];
+        if (c[i] > chi[i]) chi[i] = c[i];
+      }
+    }
+    for (uint8_t i = 0; i < KEY_COUNT; i++) {
+      capBase[i] = (int) (csum[i] / 24);
+      capNoise[i] = chi[i] - clo[i];
+    }
   }
 
   int worstNoise = 0;
@@ -208,8 +230,10 @@ void report() {
   // The capacitive sense: rise above its own baseline, '#' once it clears
   // 4 x its idle noise (the game's floor, test 27).
   Serial.print(F("   cap:"));
+  int cm[KEY_COUNT];
+  capMedians(cm);
   for (uint8_t i = 0; i < KEY_COUNT; i++) {
-    int rise = capRaw(i) - capBase[i];
+    int rise = cm[i] - capBase[i];
     if (rise > capMaxRise[i]) capMaxRise[i] = rise;
     int floor4 = 4 * (capNoise[i] < 3 ? 3 : capNoise[i]);
     Serial.print(' ');

@@ -102,6 +102,76 @@ Append-only log of significant changes. Newest first.
 
 ---
 
+## 2026-12-09 (later) — the capacitive sense samples the way the physics wants
+
+Follow-up to the entry below, from the cited research
+(`docs/research/clipless-battery-touch.md` + its model, `--selftest` PASS) and
+a second review pass. No hardware change.
+
+**What the research confirmed.** On a battery the only path from the body to
+circuit GND is capacitive: body to earth in series with the device to earth.
+That carries no DC, so the divider cannot see a touch (Microchip AN2934, Atmel
+AVR3000). It also corrected us: the old clipless "dips" were never DC. In the
+2026-09-13 log a held finger reads `1003 886 1023 936 972 1023 822 …`, back to
+1023 mid-touch, which no resistive path can do. It is 50 Hz sampled at random
+phase. The charger's hum comes through its Y-capacitor (TI SLYT804). Still
+inferred from a 10 Hz log; a fast capture would prove it.
+
+**What it found wrong in the first version, now fixed.**
+
+- **Same-pin samples 50 µs apart.** A share pulls the node ~1.6 V down and it
+  needs ~400 µs to come back. A touch makes that recovery slower, so the error
+  grew with the touch and partly cancelled it. Now each ROUND samples each of
+  the seven keys once (round-robin). Rounds are at least `CAP_ROUND_US` =
+  1.25 ms apart, and each round ends with `CAP_SETTLE_US` = 350 µs, so the next
+  DC read finds every node home.
+- **4 samples in 150 µs did not average out hum.** Each key now keeps its last
+  `CAP_RING` = 16 shares (one 20 ms mains period). The reading is their
+  **median**: hum clips at the rail, so it only ever pulls a share down, and a
+  median ignores a minority of dips.
+
+**Found while pinning it with tests.** An idle baseline tick just after a
+release could learn the lagging median, so idle tracking now refuses a big
+UPWARD gap (that is the stuck-key path's job). A first version also refused big
+falls. A fall never reads as touched, so nothing would have rescued that
+baseline and every later touch would have lost those counts. Test 32 pins it.
+
+**Evidence.**
+
+- **107 + 196 checks, 0 failed.** New:
+  - 30, hum dips on a third of the shares;
+  - 31, 84 charger touches leave the baselines at rest;
+  - 32, a sudden 60-count fall is followed.
+  - Test 28 gained a 1 s hold with a clip.
+- **Mutation controls, each run on this code:**
+
+  | mutation | result |
+  |---|---|
+  | capacitive term removed | 7 fail |
+  | clamp removed | the 1 s clip hold fails |
+  | mean instead of median | test 30 fails |
+  | old raw-unit baseline average | 3 fail (test 29) |
+  | symmetric tracking band | test 32 fails |
+
+  The upward band itself has no killing mutation on this model (test 31 passes
+  without it). It is a defensive guard, said plainly.
+- Five envs build: 19,380 B flash, 831 B static RAM (the rings are 224 B). The
+  probe uses the same scheme, so its numbers mean the game's: 7,052 B.
+- `flash-when-plugged.sh`: a one-shot flasher for the next CH340 Nano plugged
+  into quantumpc. Not armed = no action, armed with no Nano = no action
+  (checked with a fake `pio` and a scratch `$HOME`). The real upload path runs
+  only with the board.
+
+**Still not measured on the board.** The research models a floating touch at
+6 to 82 counts of share rise, depending on how much capacitance the box and
+power bank have to their surroundings. 1 pF gives 6 counts and 20 pF gives 82.
+A charger touch gives ~220. If outdoors is weak, the cheap levers need no
+rework: put the power bank on the ground, keep the clip leads short and away
+from the GND bundle, or a foil sheet on J2 pin 8 under the player's feet (not
+in the hand).
+
+---
+
 ## 2026-12-09 — a second sense: capacitance, so the piano plays on a battery outdoors
 
 V5.5 firmware and its probe. No hardware change: same board, same 1 MΩ
@@ -128,7 +198,8 @@ alone (CVD / charge sharing):
    The key's charge is shared with the empty cap, so more capacitance (lemon +
    finger + body) reads higher.
 
-500 kHz ADC clock, 4 samples 50 µs apart. The mux write and ADSC are atomic
+500 kHz ADC clock. (The first version took 4 samples 50 µs apart on one pin;
+replaced the same day, see the entry above.) The mux write and ADSC are atomic
 under `cli()`. It works on A6, which has no digital buffer, so a charge-time
 method could not. The rise above the key's own capacitive baseline is scaled by
 its measured noise (noise p-p → 2 counts) and subtracted from the DC reading.
