@@ -12,12 +12,13 @@ Applies to the **V5.5** board (the one in the printed enclosure) with the
 
 1. Push one nail into each of the seven lemons and clip a wire to each nail,
    left to right — that is key **1** to key **7**.
-2. Plug the eighth wire — the loose one — into the **clip**, and **hold the clip
-   in one hand**. This is not optional: you are half the circuit. Nothing works
-   until someone is holding it.
-3. Power it from a **USB wall charger**, not from a laptop. A computer's ground
-   noise walks straight past the filter and the piano starts playing by itself.
-4. Touch a lemon with your other hand. It sings.
+2. The eighth wire, the loose one, goes to the **clip**. **You do not need to hold
+   it**: just touch the lemons. Holding it still works, and makes every touch
+   stronger.
+3. Power it from a **USB wall charger** or a **battery / power bank**, indoors or
+   outdoors. Not from a laptop: a computer's ground noise walks straight past
+   the filter and the piano starts playing by itself.
+4. Touch a lemon. It sings.
 
 > **If nothing happens, or if it plays without being touched**, jump to
 > §6 *Tuning*. Fruit changes as it dries out; the piano expects to be re-tuned.
@@ -194,7 +195,8 @@ is a tiny signal, and it changes with the fruit, the room and your hands.
 | Lemons do not respond | Tap **+** a few times (more sensitive) |
 | It plays notes on its own | Tap **−** a few times (less sensitive) |
 | Neither helps | **Smart adjust**, below |
-| Nothing at all works | Are you holding the clip? Is it plugged into a wall charger? |
+| Nothing at all works | Is it powered (charger or battery)? Switch it off and on with your hands off the fruit |
+| Weak outdoors, on a battery | Tap **+**; put the battery on the ground; hold the clip if you like |
 
 Each tap moves it one step and the bar shows you where the setting sits; the
 chirp's pitch rises as it gets more sensitive, so you can tune it without
@@ -206,7 +208,7 @@ out the best setting from your actual finger on your actual fruit.
 
 - A rising triad (**1-up**) = it learned something. You are done.
 - A falling rattle = it could not tell your touch from the noise, and **nothing
-  changed**. Check the clip is in your hand and try again.
+  changed**. Press harder on the lemon (or hold the clip) and try again.
 
 > **The three long presses, and how to keep them apart.** *Both* buttons for one
 > second = tune. *Just* **+** for three seconds = the instrument switch. *Just*

@@ -18,12 +18,13 @@ del 09-09-2026.
 
 1. Clava un clavo en cada uno de los siete limones y engancha un cable a cada
    clavo, de izquierda a derecha: son las teclas **1** a **7**.
-2. El octavo cable — el que sobra — va a la **pinza**, y **la pinza se sujeta
-   con la mano**. No es opcional: tú eres la mitad del circuito. Hasta que
-   alguien no la tiene en la mano, no funciona nada.
-3. Aliméntalo con un **cargador de pared USB**, no con un portátil. El ruido de
-   masa de un ordenador se salta el filtro y el piano empieza a tocar solo.
-4. Toca un limón con la otra mano. Suena.
+2. El octavo cable, el que sobra, va a la **pinza**. **No hace falta sujetarla**:
+   basta con tocar los limones. Si la sujetas también funciona, y cada toque se
+   nota más.
+3. Aliméntalo con un **cargador de pared USB** o con una **batería / power bank**,
+   dentro de casa o al aire libre. No con un portátil: el ruido de masa de un
+   ordenador se salta el filtro y el piano empieza a tocar solo.
+4. Toca un limón. Suena.
 
 > **Si no pasa nada, o si toca sin que lo toquen**, vete al §6 *Ajuste*. La
 > fruta cambia según se seca; el piano está hecho para reajustarse.
@@ -214,7 +215,8 @@ manos.
 | Los limones no responden | Da unos toques a **+** (más sensible) |
 | Toca notas él solo | Da unos toques a **−** (menos sensible) |
 | Ni una cosa ni la otra | **Ajuste inteligente**, aquí abajo |
-| No funciona absolutamente nada | ¿Tienes la pinza en la mano? ¿Está enchufado a un cargador de pared? |
+| No funciona absolutamente nada | ¿Le llega corriente (cargador o batería)? Apágalo y enciéndelo sin tocar la fruta |
+| Flojo al aire libre, con batería | Da unos toques a **+**; deja la batería en el suelo; si quieres, sujeta la pinza |
 
 Cada toque mueve un paso y la barra te enseña dónde queda el ajuste; el tono del
 pitido sube según se vuelve más sensible, así que se puede ajustar sin mirar.
@@ -226,7 +228,7 @@ deduce el mejor ajuste con tu dedo de verdad sobre tu fruta de verdad.
 
 - Un acorde ascendente (**1-up**) = ha aprendido algo. Ya está.
 - Un traqueteo descendente = no ha podido distinguir tu contacto del ruido, y
-  **no ha cambiado nada**. Comprueba que tienes la pinza en la mano y repite.
+  **no ha cambiado nada**. Aprieta más el limón (o sujeta la pinza) y repite.
 
 > **Las tres pulsaciones largas, y cómo no confundirlas.** *Los dos* botones un
 > segundo = ajustar. *Sólo* **+** tres segundos = el interruptor del instrumento.

@@ -181,3 +181,11 @@ player's hand) goes away with it. Expect battery mode to be **quieter than
 mains**, not merely as quiet. That claim is also unmeasured; the 20-light-switch-flip
 comparison in [V5.5's bench recipe](../versions/v5.5-power-filter/HARDWARE.md#bench-validation-recipe)
 is how to settle it.
+
+**Touch on a battery (2026-12-09).** Floating has a price this section did not
+foresee. Without a clip, the old DC key reading needed **earth** as its return
+path, and a battery takes earth away, so outdoors the keys went dead. The V5.5
+firmware now also reads each key's capacitance, which needs no earth. Since
+then the piano plays on a battery with no clip (Sergio: *"Parece que
+funciona"*). See
+[V5.5 README → Playing on a battery](../versions/v5.5-power-filter/README.md#playing-on-a-battery-with-no-clip-2026-12-09).

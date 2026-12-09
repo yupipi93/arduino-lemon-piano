@@ -50,6 +50,15 @@ touch drags the pin DOWN**, exactly like the 2019 rigs below. The price is a
 [../pcb/docs/REVIEW-v0.7.1-silent-keys.md](../pcb/docs/REVIEW-v0.7.1-silent-keys.md)
 for what that costs on the real board.
 
+**V5.5 since 2026-12-09: a second sense, capacitance.** The DC divider above
+needs the player's body to have a way back to circuit GND: a clip, or earth
+through a mains charger and the floor. On a battery with no clip there is no
+such path, so V5.5 also reads each key's **capacitance** by charge sharing with
+the ADC's emptied sample-and-hold cap. A finger raises it with no earth at all.
+Same pins, same 1 MΩ pull-ups, no new part; the two senses are combined in
+`readKey()`. How and why:
+[V5.5 README → Playing on a battery](../versions/v5.5-power-filter/README.md#playing-on-a-battery-with-no-clip-2026-12-09).
+
 **2019 boards (V1, V2, V3) — the clip is on GND:**
 
 ```
@@ -92,6 +101,11 @@ straight when reading the older sketches:
   through a 220 Ω pull-up is worth 3–4 counts, so 4 is not a conservative floor,
   it is the entire budget — see
   [../pcb/docs/REVIEW-v0.7.1-silent-keys.md](../pcb/docs/REVIEW-v0.7.1-silent-keys.md).
+  (That was the 220 Ω board. Sergio's board has carried 1 MΩ since 2026-09-13.)
+- **V5.5 since 2026-12-09:** the same calibration also measures each key's
+  resting **capacitance** and its noise. The capacitive rise is scaled so that
+  its idle noise counts like 2 DC counts, so the one margin and the SENS buttons
+  cover both senses.
 
 The relay-driven water pump exists on **V3** (wired, never fired) and **V4** only;
 V4.5 removed it, so from V4.5 on a late miss is punished with a low groan instead

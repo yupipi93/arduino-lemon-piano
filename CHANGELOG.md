@@ -102,6 +102,44 @@ Append-only log of significant changes. Newest first.
 
 ---
 
+## 2026-12-09 (evening): field result: on the board, and Sergio says it plays
+
+**Flashed by itself.** Sergio plugged the piano into quantumpc at 17:52.
+`flash-when-plugged.sh` (the one-shot cron) saw the CH340 and uploaded the
+`5006c89` firmware (`nanoatmega328`, **19,380 bytes written and verified** by
+avrdude). It recorded 15 s of boot log (`~/lemon-piano-boot-20261209-175201.txt`
+on quantumpc), removed its flag and notified him. His part was the cable.
+
+**The boot log, on the real board (USB from quantumpc):**
+
+| key | DC baseline | DC noise | cap baseline | cap noise |
+|---|---|---|---|---|
+| 1 | 1021 | 5 | 765 | 4 |
+| 2 | 1022 | 1 | 804 | 2 |
+| 3 | 1022 | 2 | 781 | 2 |
+| 4 | 1022 | 2 | 762 | 1 |
+| 5 | 1022 | 2 | 785 | 1 |
+| 6 | 1022 | 2 | 792 | 1 |
+| 7 | 1021 | 4 | 785 | 3 |
+
+Auto margin 10 (worst DC noise 5 × 2), then `Level 1` and its theme. The
+capacitive sense is alive on all seven channels, A6 included. Its resting
+reading of 762-804 is the charge-share level the research model predicts for a
+key node of a few tens of pF. Its idle noise is 1-4 counts, as quiet as the DC
+side. The margin recalibrates at every power-up, so on the battery it is set
+from the battery's own noise, not from this USB session.
+
+**Played.** Sergio, after playing it on the battery: *"Parece que funciona"*
+("it seems to work").
+
+**What this does NOT yet record.** He did not say where he played (indoors or
+outdoors), and no numbers were captured while playing, so the size of the
+capacitive rise on a floating battery is still unmeasured. If it ever turns
+weak outdoors, the levers and the measurement are in
+`versions/v5.5-power-filter/README.md` → *Playing on a battery*.
+
+---
+
 ## 2026-12-09 (later) — the capacitive sense samples the way the physics wants
 
 Follow-up to the entry below, from the cited research

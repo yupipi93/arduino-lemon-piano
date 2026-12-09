@@ -67,6 +67,72 @@ widening to swallow the hum.
 **Playing it, rather than reading about it: [the printed instruction sheet](../../docs/USER-GUIDE.md)**
 ([en español](../../docs/GUIA-DE-USO.es.md)).
 
+### Playing on a battery, with no clip (2026-12-09)
+
+**The problem.** Sergio plays with no ground clip, one finger on the lemon. On a
+mains charger that always worked. On a battery it worked in some rooms and
+never outdoors.
+
+**Why.** Until 2026-12-09 every key was read as a DC voltage divider: the 1 MΩ
+pull-up against the player's body. A divider only moves if the body has a way
+back to the circuit's GND, and with no clip that way is **earth**. A mains
+charger ties the circuit to the house wiring (through its Y-capacitor) and the
+floor ties the player to it. On a battery the circuit floats, and the only path
+is capacitive, which carries no DC. Indoors the walls still put 50 Hz hum on
+the player, which shakes the node and sometimes fires a note. Outdoors there is
+neither hum nor earth, and nothing moves. The research also showed that the old
+clipless "dips" were hum all along: in the 2026-09-13 log a held finger jumps
+back to 1023 mid-touch.
+
+**The fix: a second sense, capacitance.** No new part and no soldering, on the
+same 1 MΩ pull-ups. `readKey()` now also measures each key's capacitance with
+the ADC alone (charge sharing, also called CVD):
+
+1. convert the ADC's internal 0 V channel, which empties the sample-and-hold
+   cap (~14 pF);
+2. switch the mux to the key, held at 5 V by its pull-up, and convert at once.
+   The key's charge is shared with the empty cap, so **more capacitance
+   (lemon + finger + body) reads higher**. Capacitance is measured against the
+   circuit itself, so it needs no earth.
+
+It works on A6 (key 7), which has no digital buffer, so a charge-time method
+could not. How it is sampled, and why:
+
+| choice | value | why |
+|---|---|---|
+| ADC clock for these conversions | 500 kHz (prescaler 32) | 3 µs sampling window: the share completes, the 1 MΩ barely refills the node |
+| mux write + start of conversion | atomic (`cli()`) | an interrupt in between lets the node refill for ~5 µs: a fake touch about once a second |
+| order | one share per key per round, round-robin | a share pulls the node ~1.6 V down and it needs ~400 µs to recover; two shares on one pin close together read low by an amount that grows with the touch |
+| rounds | ≥ 1.25 ms apart, then 350 µs settle | the next DC read finds every node home again |
+| per-key reading | **median** of the last 16 shares (one 20 ms mains period) | hum clips at the rail, so it only pulls shares down; a median ignores a minority of dips |
+| combining | noise-scaled capacitive rise subtracted from the DC reading, clamped ≥ 0 | everything downstream (margin, SENS ±, smart adjust, chords, stuck-key recovery) keeps its units; with a clip the share can fall, and a fall never cancels a DC touch |
+| capacitive baseline | follows drift (kept ×16), refuses a big upward jump, always follows a fall | never learns a touch from the lag after a release; never left stuck high |
+
+**Status.** Flashed 2026-12-09 at 17:52 (boot log: capacitive baselines
+762-804, idle noise 1-4 on all seven keys). Then played on the battery: *"Parece
+que funciona"* ("it seems to work", Sergio). Where he played and the size of
+the outdoor signal were not recorded.
+
+**If it is ever weak outdoors**, try these in order. None needs rework:
+
+1. press **+** a few times (more sensitive);
+2. put the power bank / battery **on the ground**: more capacitance from the
+   circuit to its surroundings = a bigger touch signal;
+3. keep the lemon leads short and away from the GND wire;
+4. a sheet of foil on J2 pin 8 (`G`) **under the player's feet**. Not in the
+   hand: the player never holds a clip.
+
+To measure instead of guess, flash `firmware/probe/`. Its `cap:` column and its
+`CAP UP: rise/noise` line every 10 s show the capacitive signal per key. The
+game needs a rise of about 4× the idle noise.
+
+**Never lower the pull-ups back towards 220 Ω.** At 220 Ω the node refills before
+the sample is held, and the capacitive sense goes blind.
+
+Full record: [CHANGELOG](../../CHANGELOG.md) (three entries on 2026-12-09) and
+the cited research with its model,
+[docs/research/clipless-battery-touch.md](../../docs/research/clipless-battery-touch.md).
+
 ### FREE PLAY, and the MODE WHEEL (2026-09-09, reshaped 2026-09-13)
 
 Two additions, on the two buttons that were already there. No hardware changed.
@@ -321,4 +387,8 @@ the whole filter.
 | Emulation, free play (`emulation/piano-mode.yaml`) | ⬜ **written, not yet run** — the Velxio harness is not installed on the machine this was written on. Compile-checked (`pio run -e emulation-freeplay`) and the spec parses, but no `--mode verify` has passed on it |
 | The mode wheel in the browser | ⛔ **impossible on purpose** — ten LEDs + buzzer + key 7 use every digital line, so the two buttons have no pins. Covered by the host tests instead |
 | Free play / the wheel on real hardware | 🔄 **in progress** — played on 2026-09-15 and four rounds of his reports acted on (the idle badge, the repeat cue, the wave, the level tunings, and the theme-reminder gesture moving off two simultaneous lemons). Still open: whether the chord comes reliably now that gate 1 is fixed, and whether 14 ms/frame makes the wave feel syrupy |
+| Firmware builds (capacitive sense) | ✅ 2026-12-09, all five envs: 831 B static RAM, 19 380 B flash; the probe 7 052 B |
+| Host tests (capacitive sense) | ✅ 2026-12-09: **107 + 196 checks, 0 failed**: battery outdoors, hum indoors, charger, clip, drift, a sudden fall. Mutation-checked: removing the capacitive term, the clamp, the median, the ×16 baseline, or making the tracking band symmetric each turns it red |
+| Capacitive sense on the board | ✅ 2026-12-09 17:52, flashed and verified (19 380 B). Boot log: capacitive baselines 762-804, idle noise 1-4, all seven keys |
+| Played on a battery, no clip | ✅ 2026-12-09, Sergio: *"Parece que funciona"*. ⬜ The outdoor signal size is not measured; `firmware/probe/` measures it |
 | Filter measured on the real board | ⬜ pending — build it and re-run the [V5 bench sampler](../v5-led-bar/HARDWARE.md#why-the-keyboard-is-pulled-up-again-measured-2026-07-27--28) during a switch-flipping session |

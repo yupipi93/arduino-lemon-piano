@@ -728,3 +728,15 @@ That also settles the competing hypothesis. If the note had been his body
 capacitively coupling into a 1 MΩ node while he held the button, a firmware
 change to how many times a channel is converted could not have removed it. It
 was the multiplexer.
+
+## Epilogue (2026-12-09): the earth path, closed for good in firmware
+
+§2b's second explanation was the right one, and it outlived the 1 MΩ fix. A
+clipless touch through a DC divider needs **earth** as its return path: a mains
+charger plus the floor. So on a battery the piano worked in some rooms (hum from
+the walls) and never outdoors. The V5.5 firmware now also reads each key's
+capacitance, which needs no return path. It uses the same 1 MΩ pull-ups and
+needs no rework. Sergio played it on a battery the same evening: *"Parece que
+funciona"*. Record:
+[V5.5 README → Playing on a battery](../../versions/v5.5-power-filter/README.md#playing-on-a-battery-with-no-clip-2026-12-09)
+and the CHANGELOG entries of 2026-12-09.
